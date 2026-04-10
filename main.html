@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html>
+
+<script id="vertex-shader" type="x-shader/x-vertex">#version 300 es
+
+
+precision mediump float;
+
+in vec4 vPosition;
+in vec3 vNormal;
+in vec4 vColor; // Note this is not actually getting used the compiler will optimize it out which will throw vertexAttribPointer errors on javascript side
+in vec2 vTexCoord;
+
+
+// fColor removed from vertex shader — ADS lighting moved to fragment shader
+// for per-pixel Blinn-Phong calculation as required by assignment
+// fPosition and fNormal passed instead so fragment shader can compute
+// lighting per pixel rather than per vertex (smoother result)
+out vec3 fNormal;
+out vec3 fPosition;
+out vec2 fTexCoord;
+
+
+uniform vec4 ambientProduct, diffuseProduct, specularProduct;
+uniform mat4 modelViewMatrix;
+uniform mat4 normalMatrix;
+uniform mat4 projectionMatrix;
+uniform vec4 lightPosition;
+uniform float shininess;
+
+
+void
+main()
+{
+    // Transform vertex normal into eye coordinates
+    vec3 pos = (modelViewMatrix * vPosition).xyz;
+    
+    // Transform and normalize vertex normal using normal matrix
+    // Normal matrix used instead of modelView to handle non-uniform scaling correctly
+    vec3 N = normalize( (normalMatrix*vec4(vNormal,0.0)).xyz);
+    
+    // Final clip-space position for rasterization
+    gl_Position = projectionMatrix * modelViewMatrix * vPosition;
+    
+    // Pass texture coordinates to fragment shader
+	fTexCoord = vTexCoord;
+
+    // Pass eye-space position to fragment shader for per-fragment lighting
+    fPosition = pos;
+
+    // Pass transformed normal to fragment shader for per-fragment lighting
+    fNormal = N; 
+}
+</script>
+
+<script id="fragment-shader" type="x-shader/x-fragment">#version 300 es
+
+precision mediump float;
+
+
+//texture sampler for the first texture unit
+uniform sampler2D texture1;
+
+//texture sampler for the second texture unit
+uniform sampler2D texture2;
+
+//flag to determine whih texture to use
+uniform int useTextures;
+
+//flag to enable cloud shader effect
+uniform int isSun;
+
+//flag to enable cloud shader effect
+uniform int isCloud;
+
+//controls sun brightness during storm-fades from 1 to 0
+uniform float sunFade;
+
+//controls lightning flash intensity - 0 = no flash, 1 = full flash
+uniform float lightningFlash;
+
+//controls cloud darkness-0-sunny white, 1= storm grey
+uniform float cloudFade;
+
+//CALCULATION OF ADS TEXTURE COLOR
+uniform vec4 ambientProduct, diffuseProduct, specularProduct;
+uniform vec4 lightPosition;
+uniform float shininess;
+uniform mat4 modelViewMatrix; 
+
+in vec3 fPosition;
+in vec3 fNormal; 
+
+//in vec4 fColor;
+in vec2 fTexCoord;
+
+
+layout(location=0) out vec4 fragColor ;
+
+void
+main()
+{
+    //Ambient light - base illumination regardless of light direction
+    vec4 ambient = ambientProduct;
+
+    //Diffuse
+    //normalizing the surface normal vector to accurate lighting calculation
+    vec3 N = normalize( fNormal );
+
+    //calculate light direction from fragment to light source
+    vec3 L = vec3(normalize(lightPosition.xyz-fPosition)) ;
+
+    //view vector pointing from fragment toward the camera
+    vec3 V = normalize(-fPosition.xyz) ;
+
+    // Blinn-Phong: halfway vector H between light L and view V
+    // replaces reflection vector R used in standard Phong
+    vec3 H= normalize(L + V);
+
+   
+
+    //Dot product of L and N — measures how directly light hits surface
+    float lightDotNormal = max( dot(L, N), 0.0 );
+
+    //diffuse component - brightness depends on light angle to surface
+    vec4 diffuse = diffuseProduct * lightDotNormal;
+    
+    //Specular 
+    // Specular highlight — pow sharpens the highlight spot size
+    float reflectDotViewShiny = pow( max(dot(H, N), 0.0), shininess );
+    vec4 specular = specularProduct * reflectDotViewShiny;
+
+    // Optional: turn off specular if light is behind surface
+    if(dot(L, N) < 0.0) {
+        specular = vec4(0.0);
+    }
+
+    // Final ADS color — sum of all three lighting components
+    vec4 fColor = ambient + diffuse + specular; 
+    
+
+    if(isSun==1){
+
+        // UV center point for distance calculation
+        vec2 center = vec2(0.5,0.5);
+
+        // Distance from current fragment UV to center of sphere
+        float dist = distance(fTexCoord,center);
+
+
+            // Glow intensity — 1 at center, 0 at edges using smooth falloff
+            float glow= 1.0-smoothstep(0.0,0.7,dist);
+
+
+            // Inner sun color — bright yellow at center
+            vec3 innerColor = vec3(1.0,0.88,0.0);
+
+            // Outer sun color — orange at edges
+            vec3 outerColor = vec3(1.0,0.57,0.11);
+
+            //blend innner and outer color based on glow intensity 
+            vec3 finalColor = mix(outerColor,innerColor,glow);
+            
+            //sunFade fades sun out as storm approaches
+            fragColor = vec4(finalColor,glow*sunFade);
+
+    }
+    else if(isCloud==1){
+        //uv center for soft wdge calculation
+        vec2 center = vec2(0.5,0.5);
+
+        //diatnace from fragment to sphere UV center
+        float dist = distance(fTexCoord,center);
+
+        //alpha fades to 0 at edges
+        //this helps cloud look soft and fluffy
+        float alpha = 1.0-smoothstep(0.0,0.7,dist);
+
+        //sunny day cloud color - warm white
+        vec3 sunnyColor = vec3(0.95, 0.95, 0.85);
+
+        //storm cloud color-dark grey
+        vec3 stormColor = vec3(0.50, 0.50, 0.50);
+       
+        //storm cloud color dark grey
+        vec3 cloudColor = mix(sunnyColor,stormColor,cloudFade);
+
+        //blend between sunny and storm volor based on storm progress
+        vec3 lightningColor = mix(cloudColor,vec3(1.0,1.0,1.0),lightningFlash);
+
+        //storm clouds more opaque than sunny clouds
+        float opacity = mix(0.65, 1.0, cloudFade);
+        fragColor = vec4(lightningColor, alpha*mix(0.65,1.0,cloudFade));
+        
+        return;
+    }
+
+	else if( useTextures == 1)
+    {
+        //sample procedural texture at current UV coordinate
+		vec4 texColor = texture( texture1, fTexCoord );
+
+        //mix 30% txture with 70% lightning color preserves tulip color
+        fragColor = mix(fColor,texColor,0.3);
+	}
+    
+	
+	else{ 
+        //default use ads lightning color only
+        fragColor = fColor;
+    }
+}
+</script>
+
+<script type="text/javascript" src="Common/webgl-utils.js"></script>
+<script type="text/javascript" src="Common/initShaders.js"></script>
+
+<script type="text/javascript" src="Common/MV.js"></script>
+<script type="text/javascript" src="objects.js"></script>
+<script type="text/javascript" src="main.js"></script>
+
+
+<body>
+<canvas id="gl-canvas" width="512" height="512">
+Oops ... your browser doesn't support the HTML5 canvas element
+</canvas>
+
+<br/>
+<br/>
+
+<div id="textureToggleButton">
+    <input id="textureToggleButtoni" type="button" value="Toggle Textures"/>
+</div>
+</body>
+</html>
